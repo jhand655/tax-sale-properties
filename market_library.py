@@ -73,18 +73,28 @@ def download(url, source_page):
 def read_list(pdf, *, upload_kind=None):
     rows = []
     seen = set()
+    columns = None
     with pdfplumber.open(BytesIO(pdf)) as doc:
         for number, page in enumerate(doc.pages, 1):
             table = page.extract_table()
-            if not table or len(table) < 2:
+            if not table:
                 raise ValueError(f"Unrecognized table on page {number}.")
             headings = [" ".join((s or "").lower().split()) for s in table[0]]
-            if upload_kind and ("map+mh#" in headings) != (upload_kind == "Mobile homes"):
-                raise ValueError(f"The headings on page {number} do not match the {upload_kind.lower()} list.")
-            columns = [HEADINGS.get(s) for s in headings]
-            if None in columns or len(set(columns)) != len(columns) or not REQUIRED <= set(columns):
-                raise ValueError(f"Unrecognized columns on page {number}.")
-            for cells in table[1:]:
+            # In the county spreadsheet PDF, the end of "Item Number"
+            # overlaps the adjacent "Map Number" heading.
+            if headings[:2] == ["item numb", "emrap number"]:
+                headings[:2] = ["item number", "map number"]
+            if columns is None or not (table[0][0] or "").strip().isdigit():
+                parsed = [HEADINGS.get(s) for s in headings]
+                if None in parsed or len(set(parsed)) != len(parsed) or not REQUIRED <= set(parsed):
+                    raise ValueError(f"Unrecognized columns on page {number}: {', '.join(headings)}.")
+                if upload_kind and ("map+mh#" in headings) != (upload_kind == "Mobile homes"):
+                    raise ValueError(f"The headings on page {number} do not match the {upload_kind.lower()} list.")
+                columns = parsed
+                table = table[1:]
+            for cells in table:
+                if len(cells) != len(columns):
+                    raise ValueError(f"Unexpected column count on page {number}.")
                 row = dict(zip(columns, [" ".join((s or "").split()) for s in cells], strict=True))
                 parcel = row["Tax Map Number"]
                 if not row["Item Number"].isdigit() or not parcel or parcel in seen:
