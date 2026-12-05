@@ -2323,11 +2323,13 @@ def market_check(state, manual):
 
 
 @st.cache_data(show_spinner=False)
-def bundled_market():
-    path = Path(__file__).with_name("Spartanburg_2026_11_23.csv")
+def bundled_market(december_copy=False):
+    filename = "Spartanburg_2026_12_04.csv" if december_copy else "Spartanburg_2026_11_23.csv"
+    verified = "December 4" if december_copy else "November 23"
+    path = Path(__file__).with_name(filename)
     frame = pd.read_csv(path, dtype=str, keep_default_na=False)
     homes = frame["Sale list"].eq("Mobile homes")
-    return {"year": "2026", "name": "2026 county list · verified November 23, 2026",
+    return {"year": "2026", "name": f"2026 county list · verified {verified}, 2026",
             "rows": frame.loc[~homes].drop(columns="Sale list").to_dict("records"),
             "mobile": {"rows": frame.loc[homes].to_dict("records")}}
 
@@ -2429,8 +2431,11 @@ def market_workspace(manual_name, tax_df, loaded_label):
         st.link_button("Real estate list", candidate["url"])
         if candidate.get("mobile", {}).get("url"):
             st.link_button("Mobile-home list", candidate["mobile"]["url"])
-    if "HTTP 403" in str(error) or "HTTP 403" in str((candidate or {}).get("mobile", {}).get("error", "")):
+    if error or (candidate or {}).get("mobile", {}).get("error"):
         candidate = county_pdf_fallback(candidate)
+        if candidate is None and st.checkbox("Preview the verified December 4 county copy", key="preview_dec4"):
+            candidate = bundled_market(december_copy=True)
+            st.info("Showing the December 4 copy. A newer county publication may exist.")
     manual = None
     if manual_name:
         comparison = tax_df.copy(deep=False)
