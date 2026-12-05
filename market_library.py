@@ -1,6 +1,7 @@
 """Discover configured county sale lists and read their published tables."""
 from html.parser import HTMLParser
 from io import BytesIO
+from time import time_ns
 import re
 from urllib.parse import urljoin, urlparse
 
@@ -56,7 +57,7 @@ class ListingPage(HTMLParser):
 def download(url, source_page):
     if urlparse(url).scheme != "https" or urlparse(url).hostname != urlparse(source_page).hostname:
         raise ValueError("County source address has changed.")
-    with requests.get(url, headers={"Cache-Control": "no-cache"}, timeout=(5, 20), stream=True, allow_redirects=False) as response:
+    with requests.get(url, params={"_checked": str(time_ns())}, headers={"Cache-Control": "no-cache"}, timeout=(20, 45), stream=True, allow_redirects=False) as response:
         if response.status_code == 403:
             location = "sale page" if url == source_page else "sale document"
             raise ValueError(f"The county denied this app access to its {location} (HTTP 403).")
@@ -124,7 +125,7 @@ def fetch_listing(market=SPARTANBURG):
         if len(links) != 1:
             raise ValueError(f"The county has not posted a recognizable {kind.lower()} list.")
         url, = links
-        rows = read_list(download(url, source))
+        rows = read_list(download(url, source), upload_kind=kind)
         return {"url": url, "rows": rows}
 
     candidate = {"year": year[1], **read_source("Real estate")}
