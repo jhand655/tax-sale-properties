@@ -344,26 +344,6 @@ def render_hero() -> None:
     )
 
 
-def render_section_header(title: str, subtitle: str = "") -> None:
-    subtitle_html = (
-        f'<div class="investor-section-subtitle">{html.escape(subtitle)}</div>'
-        if subtitle
-        else ""
-    )
-    st.markdown(
-        f"""
-        <div class="investor-section">
-          <div class="investor-section-bar"></div>
-          <div>
-            <div class="investor-section-title">{html.escape(title)}</div>
-            {subtitle_html}
-          </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-
 def render_stat_card(
     label: str,
     value: str,
@@ -2271,33 +2251,37 @@ def summarize_tax_history(rows):
 
 
 def tax_history_workspace(tax_df):
-    st.subheader("Tax delinquency history")
-    st.caption("Record one row per parcel and tax year. Use Paid after delinquency only when late payment is documented. Missing years are unknown. Counts reflect the records you enter.")
-    st.link_button("Check Spartanburg County tax records", "https://spartanburgcountytax.qpaybill.com/")
-    uploaded = st.file_uploader("Import tax history (CSV)", type="csv", key="tax_history_csv")
-    scope = "manual" if uploaded is None else uploaded.file_id
-    try:
-        rows = (pd.read_csv(io.BytesIO(uploaded.getvalue()), dtype=str, keep_default_na=False)
-                if uploaded else pd.DataFrame(columns=HISTORY_COLUMNS, dtype=str))
-        if not set(HISTORY_COLUMNS).issubset(rows.columns):
-            raise ValueError("Required headings: " + ", ".join(HISTORY_COLUMNS))
-        edited = st.data_editor(rows[HISTORY_COLUMNS], num_rows="dynamic", hide_index=True,
-                                column_config={"Status": st.column_config.SelectboxColumn(options=TAX_STATUSES),
-                                               "Tax Year": st.column_config.TextColumn(),
-                                               "Tax Map Number": st.column_config.TextColumn()},
-                                key=f"tax_history_rows_{scope}", width="stretch")
-        st.download_button("Download history CSV", edited.to_csv(index=False), "parcel_tax_history.csv", "text/csv")
-        st.caption("Download your edits to keep them between sessions. Import the CSV to resume.")
-        history = summarize_tax_history(edited)
-    except (ValueError, UnicodeError) as exc:
-        st.error(f"Tax history could not be applied. {exc}")
-        return {}
-    matched = set(history).intersection(tax_df["Tax Map Number"])
-    if history:
-        st.caption(f"{len(matched)} of {len(history)} history parcels match the loaded sale list.")
-        if matched:
-            st.dataframe([{"Tax Map Number": parcel, **history[parcel]} for parcel in sorted(matched)],
-                         hide_index=True, width="stretch")
+    summary, records = st.tabs(["Delinquency summary", "Enter or import records"])
+    with records:
+        st.caption("Record one row per parcel and tax year. Use Paid after delinquency only when late payment is documented. Missing years are unknown. Counts reflect the records you enter.")
+        st.link_button("Check Spartanburg County tax records", "https://spartanburgcountytax.qpaybill.com/")
+        uploaded = st.file_uploader("Import tax history (CSV)", type="csv", key="tax_history_csv")
+        scope = "manual" if uploaded is None else uploaded.file_id
+        try:
+            rows = (pd.read_csv(io.BytesIO(uploaded.getvalue()), dtype=str, keep_default_na=False)
+                    if uploaded else pd.DataFrame(columns=HISTORY_COLUMNS, dtype=str))
+            if not set(HISTORY_COLUMNS).issubset(rows.columns):
+                raise ValueError("Required headings: " + ", ".join(HISTORY_COLUMNS))
+            edited = st.data_editor(rows[HISTORY_COLUMNS], num_rows="dynamic", hide_index=True,
+                                    column_config={"Status": st.column_config.SelectboxColumn(options=TAX_STATUSES),
+                                                   "Tax Year": st.column_config.TextColumn(),
+                                                   "Tax Map Number": st.column_config.TextColumn()},
+                                    key=f"tax_history_rows_{scope}", width="stretch")
+            st.download_button("Download history CSV", edited.to_csv(index=False), "parcel_tax_history.csv", "text/csv")
+            st.caption("Download your edits to keep them between sessions. Import the CSV to resume.")
+            history = summarize_tax_history(edited)
+        except (ValueError, UnicodeError) as exc:
+            st.error(f"Tax history could not be applied. {exc}")
+            return {}
+    with summary:
+        matched = set(history).intersection(tax_df["Tax Map Number"])
+        if history:
+            st.caption(f"{len(matched)} of {len(history)} history parcels match the loaded sale list.")
+            if matched:
+                st.dataframe([{"Tax Map Number": parcel, **history[parcel]} for parcel in sorted(matched)],
+                             hide_index=True, width="stretch")
+        else:
+            st.info("Enter or import tax records to see delinquency by parcel and year.")
     return history
 
 
@@ -2388,19 +2372,19 @@ def county_pdf_fallback(candidate):
 
 @st.fragment(run_every="1m")
 def market_workspace(manual_name, tax_df, loaded_label):
-    st.subheader("My Markets")
     st.caption("Checks the county on opening a session and every 24 hours after a successful check. Failed checks retry after 15 minutes while the app is open. Your selected list is saved in this browser.")
     st.markdown(f"**Loaded sale list** · {loaded_label} · {len(tax_df):,} listings")
     with st.expander("View loaded listings"):
         rows = tax_df[["Item Number", "Tax Map Number", "Owner Name", "Property Address", "Bid Amount"]]
         rows.attrs = {}
         st.dataframe(rows, hide_index=True, width="stretch", height=300)
-    owners = tax_df.set_index("Tax Map Number")["Owner Name"].fillna("").to_dict()
-    parcel = st.selectbox("Lien and mortgage search · choose a parcel", list(owners),
-                          index=None, key="market_recorder_parcel",
-                          format_func=lambda number: f"{number} · {owners[number]}")
-    if parcel:
-        render_recorder_search(parcel, owners[parcel], "market")
+    with st.expander("Research a parcel from the loaded list"):
+        owners = tax_df.set_index("Tax Map Number")["Owner Name"].fillna("").to_dict()
+        parcel = st.selectbox("Lien and mortgage search · choose a parcel", list(owners),
+                              index=None, key="market_recorder_parcel",
+                              format_func=lambda number: f"{number} · {owners[number]}")
+        if parcel:
+            render_recorder_search(parcel, owners[parcel], "market")
     def request_check():
         st.session_state.county_check_requested = True
 
@@ -2494,6 +2478,8 @@ def main() -> None:
         market_workspace(override, tax_df, loaded_label)
     mobile = tax_df.get("Sale list", pd.Series("", index=tax_df.index)).eq("Mobile homes").fillna(False)
     with bid_tab:
+        bid_properties, bid_alerts = st.tabs(["Saved properties", "Title alerts"])
+    with bid_properties:
         st.caption("Saved in this browser on this device. Total spent includes winning bids across your saved sale lists.")
         addresses = tax_df["Property Address"].fillna("").where(~mobile, "Mobile home · " + tax_df["Property Address"].fillna(""))
         properties = [{"id": str(parcel), "address": str(address)}
@@ -2503,6 +2489,7 @@ def main() -> None:
         template = Path(__file__).with_name("bid_list.html").read_text(encoding="utf-8")
         st.iframe(template.replace("__BID_DATA__", json.dumps(data).replace("<", r"\u003c")), height=660,
                   alt="Bid list, notes and total spent")
+    with bid_alerts:
         bid_record_alerts(data["sale"], dict(zip(tax_df["Tax Map Number"].astype(str), tax_df["Owner Name"].fillna(""))))
     with history_tab:
         history = tax_history_workspace(tax_df)
@@ -2813,84 +2800,81 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
             )
 
     review_ids = sorted({str(f["properties"]["TaxMapNumber"]) for f in merged_geojson["features"]})
-    with st.expander("Value & Comps"):
+    map_view, shortlist_view, comps_view, title_view, export_view = st.tabs(
+        ["Map", "Shortlist", "Value & Comps", "Lien review", "Exports"],
+        key="property_workspace", on_change="rerun",
+        default="Lien review" if st.query_params.get("lien_review") else "Map",
+    )
+    with comps_view:
         comp_id = st.selectbox("Choose a parcel for comps", review_ids, index=None)
         if comp_id:
             render_comps(find_feature_by_tax_map(merged_geojson, comp_id), sold_details.get(comp_id), latest_sale)
-    selection = st.selectbox("Open lien review by tax map number", review_ids, index=None, key="review_selection")
-    selected_review = selection or st.query_params.get("lien_review")
-    if selected_review:
-        render_lien_review_workspace(selected_review, merged_geojson, lien_reviews)
+    with title_view:
+        selection = st.selectbox("Open lien review by tax map number", review_ids, index=None, key="review_selection")
+        selected_review = selection or st.query_params.get("lien_review")
+        if selected_review:
+            render_lien_review_workspace(selected_review, merged_geojson, lien_reviews)
 
-    render_section_header(
-        "Opportunity Map",
-        "Scan deals visually, then click any parcel or bid bubble for acquisition and property details.",
-    )
-    if visible_count:
-        map_object = build_map(filtered_geojson, lien_reviews)
+    with map_view:
+        if visible_count:
+            map_object = build_map(filtered_geojson, lien_reviews)
 
-        def open_map_review():
-            action = st.session_state.get("opportunity_map") or {}
-            if action.get("bidParcel") in review_ids:
-                st.session_state["bid_to_add"] = action["bidParcel"]
-                st.session_state["deal_page"] = "My bid list"
-            selected = action.get("reviewParcel")
-            if selected in review_ids:
-                st.session_state["review_selection"] = selected
+            def open_map_review():
+                action = st.session_state.get("opportunity_map") or {}
+                if action.get("bidParcel") in review_ids:
+                    st.session_state["bid_to_add"] = action["bidParcel"]
+                    st.session_state["deal_page"] = "My bid list"
+                selected = action.get("reviewParcel")
+                if selected in review_ids:
+                    st.session_state["review_selection"] = selected
+                    st.session_state["property_workspace"] = "Lien review"
 
-        st_folium(map_object, height=720, use_container_width=True, returned_objects=[],
-                  key="opportunity_map", on_change=open_map_review)
-    else:
-        st.warning("No parcels match the current filters.")
+            st_folium(map_object, height=720, use_container_width=True, returned_objects=[],
+                      key="opportunity_map", on_change=open_map_review)
+        else:
+            st.warning("No parcels match the current filters.")
 
-    render_section_header(
-        "Deal Data & Export",
-        "Export the matched parcel layer or review records that need additional research.",
-    )
-    download_col, info_col = st.columns([1, 2])
-    with download_col:
-        st.download_button(
-            "Export mapped deals (GeoJSON)",
-            data=json.dumps(merged_geojson),
-            file_name="spartanburg_tax_sale_parcels.geojson",
-            mime="application/geo+json",
-            width="stretch",
-        )
-    with info_col:
-        st.markdown(
-            """
-            <div class="footer-note">
-              Parcel boundaries, acreage, building characteristics, and county values come from
-              Spartanburg County GIS/assessor data. Tax-sale owner, address, item number, bid,
-              and opening tax bid come from the sale list. Max Return Bid uses the supplied override or the opening bid divided by 12%, rounded down to cents.
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-    if unmatched:
-        with st.expander(f"Review {len(unmatched)} unmatched or unmappable tax map number(s)"):
-            unmatched_df = tax_df[tax_df["Tax Map Number"].isin(unmatched)].copy()
-            unmatched_df.attrs = {}
-            unmatched_columns = {
-                "Bid Amount": st.column_config.NumberColumn(format="$%.2f")
-            }
-            if MAX_RETURN_BID_COLUMN in unmatched_df.columns:
-                unmatched_columns[MAX_RETURN_BID_COLUMN] = st.column_config.NumberColumn(
-                    format="$%.2f"
-                )
-            st.dataframe(
-                unmatched_df,
+    with export_view:
+        download_col, info_col = st.columns([1, 2])
+        with download_col:
+            st.download_button(
+                "Export mapped deals (GeoJSON)",
+                data=json.dumps(merged_geojson),
+                file_name="spartanburg_tax_sale_parcels.geojson",
+                mime="application/geo+json",
                 width="stretch",
-                hide_index=True,
-                column_config=unmatched_columns,
+            )
+        with info_col:
+            st.markdown(
+                """
+                <div class="footer-note">
+                  Parcel boundaries, acreage, building characteristics, and county values come from
+                  Spartanburg County GIS/assessor data. Tax-sale owner, address, item number, bid,
+                  and opening tax bid come from the sale list. Max Return Bid uses the supplied override or the opening bid divided by 12%, rounded down to cents.
+                </div>
+                """,
+                unsafe_allow_html=True,
             )
 
-    render_section_header(
-        "Current Deal Shortlist",
-        "Review the properties still in play after applying your acquisition filters.",
-    )
-    with st.expander("Open deal shortlist table"):
+        if unmatched:
+            with st.expander(f"Review {len(unmatched)} unmatched or unmappable tax map number(s)"):
+                unmatched_df = tax_df[tax_df["Tax Map Number"].isin(unmatched)].copy()
+                unmatched_df.attrs = {}
+                unmatched_columns = {
+                    "Bid Amount": st.column_config.NumberColumn(format="$%.2f")
+                }
+                if MAX_RETURN_BID_COLUMN in unmatched_df.columns:
+                    unmatched_columns[MAX_RETURN_BID_COLUMN] = st.column_config.NumberColumn(
+                        format="$%.2f"
+                    )
+                st.dataframe(
+                    unmatched_df,
+                    width="stretch",
+                    hide_index=True,
+                    column_config=unmatched_columns,
+                )
+
+    with shortlist_view:
         table_rows: list[dict[str, Any]] = []
         for feature in filtered_geojson.get("features", []):
             props = feature.get("properties") or {}
