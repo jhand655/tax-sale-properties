@@ -1114,6 +1114,7 @@ def popup_html(props: dict[str, Any], review=None) -> str:
             f"{html.escape(review_label)}</span></div>"
         )
         + (
+            f"<button type='button' class='open-comps' data-parcel='{esc(props.get('TaxMapNumber'))}'>View comps</button>"
             f"<button type='button' class='open-title-review' data-parcel='{esc(props.get('TaxMapNumber'))}' "
             "style='display:block;text-align:center;text-decoration:none;"
             "background:#167a5b;color:white;font-weight:700;border-radius:8px;"
@@ -1264,12 +1265,21 @@ class LienReview(MacroElement):
     _template = Template("""
     {% macro script(this, kwargs) %}
     {{ this._parent.get_name() }}.on("popupopen", function(event) {
+        const comps = event.popup.getElement().querySelector(".open-comps");
+        if (comps) comps.onclick = () => window.parent.postMessage({
+            isStreamlitMessage: true, type: "streamlit:setComponentValue",
+            dataType: "json", value: {compParcel: comps.dataset.parcel}
+        }, "*");
         const add = event.popup.getElement().querySelector(".add-bid-property");
         if (add) add.onclick = () => window.parent.postMessage({
             isStreamlitMessage: true, type: "streamlit:setComponentValue",
             dataType: "json", value: {bidParcel: add.dataset.parcel}
         }, "*");
         const open = event.popup.getElement().querySelector(".open-title-review");
+        if (open) window.parent.postMessage({
+            isStreamlitMessage: true, type: "streamlit:setComponentValue",
+            dataType: "json", value: {selectedParcel: open.dataset.parcel}
+        }, "*");
         if (open) open.onclick = () => window.parent.postMessage({
             isStreamlitMessage: true, type: "streamlit:setComponentValue",
             dataType: "json", value: {reviewParcel: open.dataset.parcel}
@@ -1419,7 +1429,7 @@ def build_map(geojson: dict[str, Any], reviews=None) -> folium.Map:
         props = feature.get("properties") or {}
         map_features.append({"type": "Feature", "geometry": feature["geometry"],
                              "properties": {"color": props.get("BidColor", "#457B9D"),
-                                            "label": html.escape(str(props.get("TaxMapNumber", ""))) + " · " + format_currency(props.get("BidAmount")),
+                                            "label": html.escape(str(props.get("SalePropertyAddress") or props.get("TaxMapNumber", ""))) + " · " + format_currency(props.get("BidAmount")),
                                             "details": popup_html(props, (reviews or {}).get(str(props.get("TaxMapNumber", ""))))}})
     if map_features:
         folium.GeoJson(
@@ -1449,7 +1459,7 @@ def build_map(geojson: dict[str, Any], reviews=None) -> folium.Map:
                     class_name="tax-bid-div-icon",
                 ),
                 tooltip=folium.Tooltip(
-                    f"{html.escape(str(props.get('TaxMapNumber', '')))} · "
+                    f"{html.escape(str(props.get('SalePropertyAddress') or props.get('TaxMapNumber', '')))} · "
                     f"Bid {format_currency(props.get('BidAmount'))} · "
                     f"Max Return {format_currency(props.get('MaxReturnBid'))}"
                 ),
@@ -1636,7 +1646,7 @@ bid_watch = st.components.v2.component(
 
 
 @st.fragment(run_every="1m")
-def bid_record_alerts(sale, owners):
+def bid_record_alerts(sale, owners, addresses):
     watch = bid_watch(data={"sale": sale}, key="bid_watch", on_ids_change=lambda: None)
     parcels = [p for p in (watch.ids or []) if p in owners]
     if not parcels:
@@ -1677,11 +1687,13 @@ def bid_record_alerts(sale, owners):
         state_lien = review["checks"]["state_tax_lien"]
         if state_lien in ("Possible Match", "Record Found"):
             notify_findings(parcel, "state tax lien", [state_lien])
-        rows.append({"Parcel": parcel, "Owner": owners[parcel], "Recorded liens / mortgages": status,
+        rows.append({"Address": addresses.get(parcel) or "Address unavailable", "Parcel": parcel, "Owner": owners[parcel], "Recorded liens / mortgages": status,
                      "State tax lien review": state_lien, "Court judgment review": judgment, "Judgment references": ", ".join(refs)})
-    st.dataframe(rows, hide_index=True, width="stretch")
-    parcel = st.selectbox("Inspect a bid-list title check", parcels, index=None)
-    if parcel:
+    event = st.dataframe(rows, hide_index=True, width="stretch", on_select="rerun",
+                         selection_mode="single-row", key="bid_alert_rows")
+    selected = event.selection.rows
+    parcel = parcels[selected[0]] if selected and selected[0] < len(parcels) else st.session_state.get("selected_property")
+    if parcel in parcels:
         render_recorder_search(parcel, owners[parcel], "bid")
 
 
@@ -1718,6 +1730,11 @@ def render_recorder_search(parcel, owner, location):
     st.link_button("Verify recording with the county", ROD_SEARCH_URL, key=key + "_source")
 
 
+def close_property_review():
+    st.session_state["property_workspace"] = "Map"
+    st.query_params.pop("lien_review", None)
+
+
 def render_lien_review_workspace(
     tax_map: str,
     merged_geojson: dict[str, Any],
@@ -1726,10 +1743,7 @@ def render_lien_review_workspace(
     feature = find_feature_by_tax_map(merged_geojson, tax_map)
     if feature is None:
         st.error(f"Parcel {tax_map} was not found in the currently loaded sale list.")
-        if st.button("Close Lien Review"):
-            st.session_state.pop("review_selection", None)
-            st.query_params.pop("lien_review", None)
-            st.rerun()
+        st.button("Close Lien Review", on_click=close_property_review)
         return reviews
 
     props = feature.get("properties") or {}
@@ -1762,10 +1776,7 @@ def render_lien_review_workspace(
     with top4:
         st.write("")
         st.write("")
-        if st.button("Close Review", use_container_width=True):
-            st.session_state.pop("review_selection", None)
-            st.query_params.pop("lien_review", None)
-            st.rerun()
+        st.button("Close Review", on_click=close_property_review)
 
     opening_bid = props.get("BidAmount")
     if opening_bid is None:
@@ -2100,7 +2111,7 @@ def county_comps(props, center, radius, days):
                and (b := numeric_value(p.get(field))) is not None):
             continue
         seen.add(parcel)
-        rows.append({"Parcel": parcel, "Address": p.get("PropertyLocation"), "Price": p["SaleAmount"],
+        rows.append({"Address": addresses.get(parcel) or "Address unavailable", "Parcel": parcel, "Address": p.get("PropertyLocation"), "Price": p["SaleAmount"],
                      "Sq ft": size, "Date": format_arcgis_date(p["SaleDate"]), "Beds": p.get("BedRooms"),
                      "Full baths": p.get("FullBaths"), "Year built": p.get("YearBuilt"), "Acres": p.get("Acreage")})
     return rows
@@ -2378,13 +2389,15 @@ def market_workspace(manual_name, tax_df, loaded_label):
         rows = tax_df[["Item Number", "Tax Map Number", "Owner Name", "Property Address", "Bid Amount"]]
         rows.attrs = {}
         st.dataframe(rows, hide_index=True, width="stretch", height=300)
-    with st.expander("Research a parcel from the loaded list"):
-        owners = tax_df.set_index("Tax Map Number")["Owner Name"].fillna("").to_dict()
-        parcel = st.selectbox("Lien and mortgage search · choose a parcel", list(owners),
-                              index=None, key="market_recorder_parcel",
-                              format_func=lambda number: f"{number} · {owners[number]}")
-        if parcel:
-            render_recorder_search(parcel, owners[parcel], "market")
+    research = st.expander("Research the selected property", key="market_research", on_change="rerun")
+    if research.open:
+        with research:
+            parcel = st.session_state.get("selected_property")
+            owners = tax_df.set_index("Tax Map Number")["Owner Name"].fillna("").to_dict()
+            if parcel in owners:
+                render_recorder_search(parcel, owners[parcel], "market")
+            else:
+                st.info("Select a property on the map or search by address above.")
     def request_check():
         st.session_state.county_check_requested = True
 
@@ -2471,6 +2484,34 @@ def main() -> None:
         st.error(f"The tax-sale file could not be loaded: {exc}")
         st.stop()
 
+    addresses = dict(zip(tax_df["Tax Map Number"].astype(str), tax_df["Property Address"].fillna("")))
+    owners = dict(zip(tax_df["Tax Map Number"].astype(str), tax_df["Owner Name"].fillna("")))
+    selected = st.session_state.get("selected_property")
+    if selected not in addresses:
+        linked = st.query_params.get("lien_review")
+        st.session_state.selected_property = linked if linked in addresses else None
+    def choose_address():
+        parcel = st.session_state.address_match
+        if parcel in addresses:
+            st.session_state.selected_property = parcel
+            st.session_state.focus_on_map = parcel
+            st.query_params.pop("lien_review", None)
+            st.session_state.address_query = ""
+
+    query = st.text_input("Find a property by address", key="address_query",
+                          placeholder="Street number, street name, owner, or parcel ID").strip().casefold()
+    if query:
+        matches = [parcel for parcel, address in addresses.items()
+                   if all(word in f"{address} {owners[parcel]} {parcel}".casefold() for word in query.split())]
+        if matches:
+            st.selectbox("Matching properties", matches, index=None, key="address_match",
+                         format_func=lambda parcel: f"{addresses[parcel] or 'Address unavailable'} · {owners[parcel]} · {parcel}",
+                         on_change=choose_address)
+        else:
+            st.caption("No matching properties in this sale list.")
+    selected = st.session_state.selected_property
+    if selected:
+        st.write("Selected property", f"{addresses[selected] or 'Address unavailable'} · {owners[selected]} · {selected}")
     map_tab, bid_tab, history_tab, markets_tab = st.tabs(["Property map", "My bid list", "Tax history", "My Markets"], key="deal_page", on_change="rerun")
     with markets_tab:
         override = manual.name if manual else ("Historical 2024" if archive else None)
@@ -2481,16 +2522,16 @@ def main() -> None:
         bid_properties, bid_alerts = st.tabs(["Saved properties", "Title alerts"])
     with bid_properties:
         st.caption("Saved in this browser on this device. Total spent includes winning bids across your saved sale lists.")
-        addresses = tax_df["Property Address"].fillna("").where(~mobile, "Mobile home · " + tax_df["Property Address"].fillna(""))
+        bid_addresses = tax_df["Property Address"].fillna("").where(~mobile, "Mobile home · " + tax_df["Property Address"].fillna(""))
         properties = [{"id": str(parcel), "address": str(address)}
-                      for parcel, address in zip(tax_df["Tax Map Number"], addresses)]
-        data = {"sale": uploaded.name if uploaded else "Historical 2024", "properties": properties,
+                      for parcel, address in zip(tax_df["Tax Map Number"], bid_addresses)]
+        data = {"sale": uploaded.name if uploaded else "Historical 2024", "properties": properties, "selected": selected,
                 "pending": st.session_state.pop("bid_to_add", None)}
         template = Path(__file__).with_name("bid_list.html").read_text(encoding="utf-8")
         st.iframe(template.replace("__BID_DATA__", json.dumps(data).replace("<", r"\u003c")), height=660,
                   alt="Bid list, notes and total spent")
     with bid_alerts:
-        bid_record_alerts(data["sale"], dict(zip(tax_df["Tax Map Number"].astype(str), tax_df["Owner Name"].fillna(""))))
+        bid_record_alerts(data["sale"], owners, addresses)
     with history_tab:
         history = tax_history_workspace(tax_df)
     with map_tab:
@@ -2805,15 +2846,17 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
         key="property_workspace", on_change="rerun",
         default="Lien review" if st.query_params.get("lien_review") else "Map",
     )
-    with comps_view:
-        comp_id = st.selectbox("Choose a parcel for comps", review_ids, index=None)
-        if comp_id:
-            render_comps(find_feature_by_tax_map(merged_geojson, comp_id), sold_details.get(comp_id), latest_sale)
-    with title_view:
-        selection = st.selectbox("Open lien review by tax map number", review_ids, index=None, key="review_selection")
-        selected_review = selection or st.query_params.get("lien_review")
-        if selected_review:
-            render_lien_review_workspace(selected_review, merged_geojson, lien_reviews)
+    selected = st.session_state.get("selected_property")
+    if comps_view.open or title_view.open:
+        with comps_view if comps_view.open else title_view:
+            if not selected:
+                st.info("Click a property on the map or find it by address above.")
+            elif selected not in review_ids:
+                st.info("This property has no matched map polygon. Open My Markets to research its owner records.")
+            elif comps_view.open:
+                render_comps(find_feature_by_tax_map(merged_geojson, selected), sold_details.get(selected), latest_sale)
+            else:
+                render_lien_review_workspace(selected, merged_geojson, lien_reviews)
 
     with map_view:
         if visible_count:
@@ -2821,15 +2864,24 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
 
             def open_map_review():
                 action = st.session_state.get("opportunity_map") or {}
+                parcel = action.get("selectedParcel") or action.get("reviewParcel") or action.get("bidParcel") or action.get("compParcel")
+                if parcel in review_ids:
+                    st.session_state.selected_property = parcel
+                    st.session_state.pop("focus_on_map", None)
+                    st.query_params.pop("lien_review", None)
                 if action.get("bidParcel") in review_ids:
                     st.session_state["bid_to_add"] = action["bidParcel"]
                     st.session_state["deal_page"] = "My bid list"
+                if action.get("compParcel") in review_ids:
+                    st.session_state["property_workspace"] = "Value & Comps"
                 selected = action.get("reviewParcel")
                 if selected in review_ids:
-                    st.session_state["review_selection"] = selected
                     st.session_state["property_workspace"] = "Lien review"
 
-            st_folium(map_object, height=720, use_container_width=True, returned_objects=[],
+            focus = st.session_state.get("focus_on_map")
+            target = find_feature_by_tax_map(filtered_geojson, focus) if focus else None
+            center = parcel_label_location(target["geometry"]) if target else None
+            st_folium(map_object, center=list(center) if center else None, zoom=17 if center else None, height=720, use_container_width=True, returned_objects=[],
                       key="opportunity_map", on_change=open_map_review)
         else:
             st.warning("No parcels match the current filters.")
