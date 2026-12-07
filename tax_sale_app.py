@@ -2333,8 +2333,8 @@ def bundled_market(december_copy=False):
 
 market_card = st.components.v2.component(
     "market_library_card", html="<section></section>",
-    css="""section{padding:1rem;border:1px solid #84929c;border-radius:.6rem}
-    .update{border-left:5px solid #d28a13}h3{margin-top:0}
+    css="""section{padding:.25rem 0}
+    .update{border-left:5px solid #d28a13;padding-left:1rem}h3{margin-top:0}
     button,summary{cursor:pointer}button{margin-top:1rem;padding:.6rem .85rem}
     .scroll{max-height:21rem;overflow:auto}td,th{text-align:left;padding:.3rem .5rem}""",
     js=Path(__file__).with_name("market_library.js").read_text(encoding="utf-8"),
@@ -2352,32 +2352,32 @@ def read_uploaded_county_pdf(content, kind):
     return rows
 
 
-def county_pdf_fallback(candidate):
-    with st.expander("Use a downloaded county PDF", expanded=True):
-        st.caption("Open the county sale list page, download the published PDF, and upload it here to preview changes.")
-        if candidate is None:
-            year = st.number_input("County PDF sale year", min_value=2000, max_value=2100,
-                                   value=datetime.now(ZoneInfo("America/New_York")).year)
-            land = st.file_uploader("Real estate PDF", type="pdf", key="county_land_pdf")
-        else:
-            land = None
-        homes = st.file_uploader("Mobile-home PDF (optional)", type="pdf", key="county_home_pdf")
-        try:
-            if candidate is None:
-                if land is None:
-                    return None
-                candidate = {"year": str(year), "rows": read_uploaded_county_pdf(land.getvalue(), "Real estate"),
-                             "mobile": {"error": "Upload the mobile-home PDF to include those listings."}}
-            if homes is not None:
-                rows = read_uploaded_county_pdf(homes.getvalue(), "Mobile homes")
-                if {r["Tax Map Number"] for r in rows}.intersection(r["Tax Map Number"] for r in candidate["rows"]):
-                    raise ValueError("The two lists contain overlapping sale identifiers.")
-                candidate = {**candidate, "mobile": {"rows": rows}}
-        except Exception as exc:
-            st.warning(f"PDF could not be used. {exc}")
-            return None
-        if land or homes:
-            st.caption("Preview includes the PDF you supplied. Choose Replace current list to apply it.")
+def county_pdf_preview(market, candidate):
+    prefix = market["key"]
+    with st.expander("Use a downloaded county PDF"):
+        year = st.number_input("County PDF sale year", min_value=2000, max_value=2100,
+                               value=int((candidate or {}).get("year") or datetime.now(ZoneInfo("America/New_York")).year),
+                               key=f"{prefix}_pdf_year")
+        land = st.file_uploader("Real estate PDF", type="pdf", key=f"{prefix}_land_pdf")
+        separate_homes = "Mobile homes" in market["lists"]
+        homes = (st.file_uploader("Mobile-home PDF (optional)", type="pdf", key=f"{prefix}_home_pdf")
+                 if separate_homes else None)
+        if land is None and homes is None:
+            return candidate
+        if land is not None:
+            candidate = {"year": str(year), "name": land.name,
+                         "rows": read_uploaded_county_pdf(land.getvalue(), "Real estate")}
+            if separate_homes:
+                candidate["mobile"] = {"error": "Upload the mobile-home PDF to include those listings."}
+        if homes is not None:
+            if candidate is None or str(year) != candidate["year"]:
+                raise ValueError("Upload the real estate PDF for the same sale year.")
+            rows = read_uploaded_county_pdf(homes.getvalue(), "Mobile homes")
+            if {r["Tax Map Number"] for r in rows}.intersection(r["Tax Map Number"] for r in candidate["rows"]):
+                raise ValueError("The two lists contain overlapping sale identifiers.")
+            candidate = {**candidate, "mobile": {"rows": rows}}
+        candidate = {**candidate, "uploaded_pdf": True}
+        st.caption("Review the changes below, then choose Replace current list to apply them to this county.")
         return candidate
 
 
@@ -2428,36 +2428,51 @@ def market_workspace(manual_name, tax_df, loaded_label):
         st.link_button("Real estate list", candidate["url"])
         if candidate.get("mobile", {}).get("url"):
             st.link_button("Mobile-home list", candidate["mobile"]["url"])
-    if error or (candidate or {}).get("mobile", {}).get("error"):
-        candidate = county_pdf_fallback(candidate)
-        if candidate is None and st.checkbox("Preview the verified December 4 county copy", key="preview_dec4"):
-            candidate = bundled_market(december_copy=True)
-            st.info("Showing the December 4 copy. A newer county publication may exist.")
     manual = None
     if manual_name:
         comparison = tax_df.copy(deep=False)
         comparison.attrs = {}
         manual = {"name": manual_name, "rows": comparison.astype("string").fillna("").to_dict("records")}
-    result = market_card(key=f"{SPARTANBURG['key']}_market", data={
-        "market": {"key": SPARTANBURG["key"], "name": SPARTANBURG["name"]},
-        "manual": manual, "baseline": bundled_market(), "candidate": candidate,
-    }, on_selection_change=lambda: None)
-    selection = result.selection
-    if selection and (selection != st.session_state.get("last_market_selection")):
-        st.session_state.last_market_selection = selection
-        active = selection.get("active")
-        if active != st.session_state.get("active_market_list") or (manual_name and selection.get("replaced")):
-            st.session_state.active_market_list = active
-            if selection.get("replaced"):
-                st.session_state.market_imports = st.session_state.get("market_imports", 0) + 1
-            st.rerun()
+    render_county_card(SPARTANBURG, candidate, manual, bundled_market(),
+                      recovery_copy=(lambda: bundled_market(december_copy=True)) if error else None)
+
+
+def render_county_card(market, candidate, manual, baseline, recovery_copy=None):
+    prefix = market["key"]
+    with st.container(border=True, key=f"{prefix}_county_card"):
+        st.subheader(market["name"])
+        try:
+            candidate = county_pdf_preview(market, candidate)
+        except Exception as exc:
+            st.warning(f"PDF could not be used. {exc}")
+            return
+        if candidate is None and recovery_copy:
+            snapshot = recovery_copy()
+            if snapshot and st.checkbox(f"Preview the {snapshot['name']}", key=f"{prefix}_preview_snapshot"):
+                candidate = snapshot
+                st.info("Showing the saved county copy. A newer county publication may exist.")
+        result = market_card(key=f"{prefix}_market", data={
+            "market": {"key": prefix, "name": market["name"]},
+            "manual": manual, "baseline": baseline, "candidate": candidate,
+        }, on_selection_change=lambda: None)
+        selection = result.selection
+        last_key = f"{prefix}_last_market_selection"
+        if selection and selection != st.session_state.get(last_key):
+            st.session_state[last_key] = selection
+            active_key = f"{prefix}_active_market_list"
+            active = selection.get("active")
+            if active != st.session_state.get(active_key) or (manual and selection.get("replaced")):
+                st.session_state[active_key] = active
+                if selection.get("replaced"):
+                    st.session_state.market_imports = st.session_state.get("market_imports", 0) + 1
+                st.rerun()
 
 
 def main() -> None:
     configure_page()
     render_hero()
 
-    active = st.session_state.get("active_market_list") or bundled_market()
+    active = st.session_state.get(f"{SPARTANBURG['key']}_active_market_list", st.session_state.get("active_market_list")) or bundled_market()
     with st.sidebar:
         st.subheader("Property filters")
         count_slot = st.container(key="filter_count")
