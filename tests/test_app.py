@@ -192,7 +192,8 @@ def test_separate_mobile_home_list_is_optional_and_preserves_unit_ids(monkeypatc
     <a href="/land">Real Estate Sales Tax List</a>
     <a href="/homes">Mobile Home Sales Tax List</a>"""
     monkeypatch.setattr(library, "download", lambda url, source: page if url == source else url)
-    def records(url):
+    def records(url, *, upload_kind):
+        assert upload_kind == ("Mobile homes" if url.endswith("/homes") else "Real estate")
         ids = ["001 A", "001 B"] if url.endswith("/homes") else ["001"]
         return [{"Tax Map Number": key} for key in ids]
     monkeypatch.setattr(library, "read_list", records)

@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><button id="export">Download browser bid backup</button>
+<p id="status" role="status"></p><script>
+const prefix = "spartanburg:bid-list:v1:";
+const statusText = document.getElementById("status");
+try {
+  const keys = Object.keys(localStorage).filter(key => key.startsWith(prefix));
+  statusText.textContent = keys.length + " entries found in this browser.";
+  const button = document.getElementById("export");
+  button.disabled = !keys.length;
+  button.onclick = () => {
+    try {
+      const records = keys.map(key => JSON.parse(localStorage.getItem(key)));
+      const file = new Blob([JSON.stringify({format:"bidsift-spartanburg-v1",records}, null, 2)], {type:"application/json"});
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = "spartanburg-bid-recovery.json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {statusText.textContent = "Could not read every saved entry. Your browser records are still in place.";}
+  };
+} catch {statusText.textContent = "Browser storage is unavailable.";}
+</script></html>

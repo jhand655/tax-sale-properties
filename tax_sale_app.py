@@ -17,6 +17,7 @@ from typing import Any, Iterable
 
 from urllib.parse import urljoin
 from lxml import html as recorder_html, etree
+from bid_workspace import account_bids
 from market_library import SPARTANBURG, fetch_listing, read_list
 
 import folium
@@ -1623,32 +1624,9 @@ def court_lookup(parcel, owner, key):
             st.warning("Saved judgment finding · " + ", ".join(refs))
 
 
-bid_watch = st.components.v2.component(
-    "bid_watch", html="<span></span>",
-    js="""export default function({parentElement, data, setStateValue}) {
-      const root = parentElement.querySelector("span");
-      function sync() {
-        try {
-          const ids = [];
-          for (const key of Object.keys(localStorage)) {
-            if (!key.startsWith("spartanburg:bid-list:v1:")) continue;
-            const [sale, id] = JSON.parse(key.slice("spartanburg:bid-list:v1:".length));
-            if (sale === data.sale) ids.push(id);
-          }
-          const value = JSON.stringify(ids.sort());
-          if (root.dataset.sent !== value) {root.dataset.sent = value; setStateValue("ids", ids);}
-        } catch {root.textContent = "Browser bid storage unavailable for title checks.";}
-      }
-      sync(); window.addEventListener("storage", sync);
-      return () => window.removeEventListener("storage", sync);
-    }"""
-)
-
-
 @st.fragment(run_every="1m")
-def bid_record_alerts(sale, owners, addresses):
-    watch = bid_watch(data={"sale": sale}, key="bid_watch", on_ids_change=lambda: None)
-    parcels = [p for p in (watch.ids or []) if p in owners]
+def bid_record_alerts(saved_ids, owners, addresses):
+    parcels = [parcel for parcel in saved_ids if parcel in owners]
     if not parcels:
         return
     st.markdown("#### Bid list title alerts")
@@ -2536,17 +2514,25 @@ def main() -> None:
     with bid_tab:
         bid_properties, bid_alerts = st.tabs(["Saved properties", "Title alerts"])
     with bid_properties:
-        st.caption("Saved in this browser on this device. Total spent includes winning bids across your saved sale lists.")
-        bid_addresses = tax_df["Property Address"].fillna("").where(~mobile, "Mobile home · " + tax_df["Property Address"].fillna(""))
-        properties = [{"id": str(parcel), "address": str(address)}
-                      for parcel, address in zip(tax_df["Tax Map Number"], bid_addresses)]
-        data = {"sale": uploaded.name if uploaded else "Historical 2024", "properties": properties, "selected": selected,
-                "pending": st.session_state.pop("bid_to_add", None)}
-        template = Path(__file__).with_name("bid_list.html").read_text(encoding="utf-8")
-        st.iframe(template.replace("__BID_DATA__", json.dumps(data).replace("<", r"\u003c")), height=660,
-                  alt="Bid list, notes and total spent")
+        source = getattr(uploaded, "display_name", None) or (uploaded.name if uploaded else "Historical 2024")
+        snapshots = {}
+        for parcel, opening, home in zip(tax_df["Tax Map Number"], tax_df["Bid Amount"], mobile):
+            parcel = str(parcel)
+            snapshots[parcel] = {
+                "address": addresses[parcel], "owner": owners[parcel], "source": source,
+                "opening": format_currency(opening) if pd.notna(opening) else "",
+                "kind": "Mobile homes" if home else "Real estate",
+                "status": "Planning", "notes": "", "cents": None,
+            }
+        compare = not archive and bool(snapshots) and tax_df.attrs.get("review_rows", pd.DataFrame()).empty
+        event = manual.file_id if manual else st.session_state.get("market_imports")
+        saved_ids, missing = account_bids(SPARTANBURG["key"], snapshots, selected, source, compare,
+                                          bool(mobile.any() if manual else active.get("includeMobile")), event)
+    if missing:
+        with markets_tab:
+            st.warning(f"{missing} saved properties are missing from the compared county list. Open My bid list to review their details and keep or remove them.")
     with bid_alerts:
-        bid_record_alerts(data["sale"], owners, addresses)
+        bid_record_alerts(saved_ids, owners, addresses)
     with history_tab:
         history = tax_history_workspace(tax_df)
     with map_tab:

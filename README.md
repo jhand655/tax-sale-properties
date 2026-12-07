@@ -52,3 +52,22 @@ Polygon rendering uses one GeoJSON collection instead of one layer per geometry.
 Create a separate Streamlit app targeting the development branch and `tax_sale_app.py`; use the pinned requirements and Python 3.12. Do not repoint the existing production app to this branch. Validate uploads, filters, map popups, exports and mobile display in the preview before approving a merge. No production merge or deployment is included in this change.
 
 See `DEVELOPMENT_REVIEW.md` for validation results and follow-up work.
+
+## Account-synced My Bid List
+
+Configure persistent PostgreSQL storage and a default Streamlit OIDC provider before enabling this version for bidders. Use a dedicated database and a database role with permission to create and read/write its two BidSift tables. Back up the database. Register the deployed app's exact callback URL with the identity provider. Put the following settings in the deployment's Streamlit secrets, replacing the placeholders. The database URL belongs at the TOML root, above the auth section.
+
+```toml
+bid_database_url = "postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require"
+
+[auth]
+redirect_uri = "https://YOUR-APP.streamlit.app/oauth2callback"
+cookie_secret = "LONG_RANDOM_SECRET"
+client_id = "OIDC_CLIENT_ID"
+client_secret = "OIDC_CLIENT_SECRET"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+```
+
+Sign in with the same provider account on each device. The app identifies the account by issuer and subject, and each county has a separate saved list. Changing identity providers can require a data migration. On the original browser and app URL, open **My bid list → Recover bids from this browser**, download the backup, then sign in and use **Import a browser recovery file**. The backup includes all legacy sale filenames. If a parcel has conflicting notes or bids, compare the entries before choosing which to use.
+
+An accepted county list or uploaded sale list triggers a comparison. You can also compare the loaded list explicitly. The app keeps the comparison with the account so an older default list on another device does not dismiss outstanding decisions. Archived and invalid lists skip the comparison. Removing a won property also removes its amount from total spent.
