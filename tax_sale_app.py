@@ -2547,6 +2547,56 @@ def main() -> None:
             render_property_map(land, uploaded, refresh, filter_panel, count_slot, history)
 
 
+def rank_candidates(properties):
+    ranked = properties.copy()
+    def positive(column):
+        values = pd.to_numeric(ranked[column], errors="coerce")
+        return values.where(values.gt(0) & values.lt(math.inf))
+
+    closed = positive("Closed-sale estimate")
+    ranked["Reference value"] = closed.fillna(positive("County Appraised Value"))
+    ranked["Value source"] = closed.notna().map({True: "Closed sales", False: "County appraisal"})
+    ranked["Value / opening bid"] = ranked["Reference value"] / positive("Bid Amount")
+    ranked["_closed"] = closed.notna()
+    ranked = ranked.dropna(subset=["Reference value"]).sort_values(
+        ["Value / opening bid", "_closed", "Comparable sales", "Reference value", "Tax Map Number"],
+        ascending=[False, False, False, False, True], na_position="last",
+    )
+    ranked.insert(0, "Rank", range(1, len(ranked) + 1))
+    return ranked.drop(columns="_closed")
+
+
+def show_ranked_candidates(properties, column_config):
+    candidates = rank_candidates(properties)
+    st.caption("Highest reference value per dollar of opening bid ranks first. Closed-sale estimates take priority over county appraisals when choosing a property's reference value. The ratio measures price relative to value, not expected return.")
+    if candidates.empty:
+        st.info("No matching parcels have a positive closed-sale estimate or county appraisal to rank.")
+        return
+    if candidates["Value / opening bid"].isna().any():
+        st.caption("Properties without a positive opening bid follow priced candidates. These research leads are ordered by closed-sale evidence, comparable sale count, then reference value.")
+    count = st.radio("Show candidates", [10, 25, 50], horizontal=True, key="candidate_limit")
+    top = candidates.head(count)
+    st.caption(f"Showing {len(top):,} of {len(candidates):,} rankable properties. Select a row to open the property on the map.")
+    fields = ["Rank", "Property Address", "Value / opening bid", "Bid Amount", "Reference value", "Value source",
+              "Comparable sales", "Lien Review", "Property Class", "Tax Map Number"]
+    def open_candidate():
+        rows = st.session_state["ranked_candidates"]["selection"]["rows"]
+        if rows and rows[0] < len(top):
+            parcel = str(top.iloc[rows[0]]["Tax Map Number"])
+            st.session_state.selected_property = parcel
+            st.session_state.focus_on_map = parcel
+            st.session_state.property_workspace = "Map"
+            st.query_params.pop("lien_review", None)
+
+    st.dataframe(top[fields], hide_index=True, width="stretch", key="ranked_candidates",
+                 selection_mode="single-row", on_select=open_candidate, column_config={
+                     **column_config, "Value / opening bid": st.column_config.NumberColumn(format="%.1f×"),
+                     "Reference value": st.column_config.NumberColumn(format="$%.0f"),
+                 })
+    st.download_button("Export ranked candidates (CSV)", top[fields].to_csv(index=False),
+                       "spartanburg_ranked_candidates.csv", "text/csv")
+
+
 def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, history):
     if uploaded is None:
         st.warning("Historical 2024 sale list — these properties are not presented as a current sale. Upload a current list to evaluate another sale.")
@@ -2842,8 +2892,8 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
             )
 
     review_ids = sorted({str(f["properties"]["TaxMapNumber"]) for f in merged_geojson["features"]})
-    map_view, filtered_properties_view, comps_view, title_view, export_view = st.tabs(
-        ["Map", "Filtered Properties", "Value & Comps", "Lien review", "Exports"],
+    map_view, candidates_view, comps_view, title_view, export_view = st.tabs(
+        ["Map", "Ranked Candidates", "Value & Comps", "Lien review", "Exports"],
         key="property_workspace", on_change="rerun",
         default="Lien review" if st.query_params.get("lien_review") else "Map",
     )
@@ -2927,8 +2977,8 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
                     column_config=unmatched_columns,
                 )
 
-    with filtered_properties_view:
-        st.caption(f"Showing {visible_count:,} of {matched_count:,} mapped properties. Use the sidebar filters to narrow this table and the map.")
+    with candidates_view:
+        st.caption(f"Showing {visible_count:,} of {matched_count:,} mapped properties. Candidates come from parcels matching the sidebar filters.")
         table_rows: list[dict[str, Any]] = []
         for feature in filtered_geojson.get("features", []):
             props = feature.get("properties") or {}
@@ -2977,15 +3027,18 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
                     format="$%.2f"
                 )
 
-            visible_df = visible_df.sort_values("Bid Amount", kind="stable")
-            st.dataframe(
-                visible_df,
-                width="stretch",
-                hide_index=True,
-                column_config=table_columns,
-            )
-            st.download_button("Export filtered properties (CSV)", visible_df.to_csv(index=False),
-                               "spartanburg_filtered_properties.csv", "text/csv")
+            show_ranked_candidates(visible_df, table_columns)
+            with st.expander("All filtered properties"):
+                visible_df = visible_df.sort_values("Bid Amount", kind="stable")
+                st.dataframe(
+                    visible_df,
+                    width="stretch",
+                    hide_index=True,
+                    column_config=table_columns,
+                )
+                st.download_button("Export filtered properties (CSV)", visible_df.to_csv(index=False),
+                                   "spartanburg_filtered_properties.csv", "text/csv")
+
         else:
             st.caption("No filtered properties to display.")
 
