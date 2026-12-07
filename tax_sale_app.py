@@ -2820,7 +2820,7 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
         )
     with stat_col3:
         render_stat_card(
-            "Current Shortlist",
+            "Filtered Properties",
             f"{visible_count:,}",
             "Deals remaining after your active filters.",
             tone="green",
@@ -2842,8 +2842,8 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
             )
 
     review_ids = sorted({str(f["properties"]["TaxMapNumber"]) for f in merged_geojson["features"]})
-    map_view, shortlist_view, comps_view, title_view, export_view = st.tabs(
-        ["Map", "Shortlist", "Value & Comps", "Lien review", "Exports"],
+    map_view, filtered_properties_view, comps_view, title_view, export_view = st.tabs(
+        ["Map", "Filtered Properties", "Value & Comps", "Lien review", "Exports"],
         key="property_workspace", on_change="rerun",
         default="Lien review" if st.query_params.get("lien_review") else "Map",
     )
@@ -2927,7 +2927,8 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
                     column_config=unmatched_columns,
                 )
 
-    with shortlist_view:
+    with filtered_properties_view:
+        st.caption(f"Showing {visible_count:,} of {matched_count:,} mapped properties. Use the sidebar filters to narrow this table and the map.")
         table_rows: list[dict[str, Any]] = []
         for feature in filtered_geojson.get("features", []):
             props = feature.get("properties") or {}
@@ -2976,14 +2977,15 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
                     format="$%.2f"
                 )
 
+            visible_df = visible_df.sort_values("Bid Amount", kind="stable")
             st.dataframe(
-                visible_df.sort_values("Bid Amount"),
+                visible_df,
                 width="stretch",
                 hide_index=True,
                 column_config=table_columns,
             )
-            st.download_button("Export current shortlist (CSV)", visible_df.to_csv(index=False),
-                               "spartanburg_shortlist.csv", "text/csv")
+            st.download_button("Export filtered properties (CSV)", visible_df.to_csv(index=False),
+                               "spartanburg_filtered_properties.csv", "text/csv")
         else:
             st.caption("No filtered properties to display.")
 
