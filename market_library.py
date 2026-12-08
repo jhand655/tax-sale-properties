@@ -11,6 +11,13 @@ import requests
 PAGE = "https://www.spartanburgcounty.gov/640/2026-Tax-Sale-Info"
 SPARTANBURG = {
     "key": "spartanburg", "name": "Spartanburg County, South Carolina", "page": PAGE,
+    "sales": [{
+        "start": "2026-12-08", "end": "2026-12-09", "start_time": "10:00 AM ET",
+        "registration_deadline": None, "registration_closed": True,
+        "sale_notice": "https://www.spartanburgcounty.gov/1206/Notice-to-Bidders-of-Terms-and-Condition",
+        "registration_notice": "https://www.spartanburgcounty.gov/178/Tax-Collector",
+        "verified": "2026-12-07",
+    }],
     "lists": {"Real estate": r"real estate (?:sales? tax |tax sale )?list",
               "Mobile homes": r"mobile homes? (?:sales? tax |tax sale )?list"},
 }

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import html
+import calendar
 import os
 import io
 import json
@@ -11,7 +12,7 @@ import threading
 from time import monotonic
 from zoneinfo import ZoneInfo
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -2439,6 +2440,56 @@ def county_pdf_preview(market, candidate):
         return candidate
 
 
+@st.fragment
+def tax_sale_calendar(markets):
+    today = datetime.now(ZoneInfo("America/New_York")).date()
+    events = sorted(
+        ((date.fromisoformat(sale["start"]), date.fromisoformat(sale["end"]), market["name"], sale)
+         for market in markets for sale in market.get("sales", ())),
+        key=lambda event: (event[0], event[2]),
+    )
+    view = st.segmented_control("Sales to show", ["Upcoming and in progress", "Past sales"],
+                                default="Upcoming and in progress", key="calendar_period")
+    upcoming = view != "Past sales"
+    visible = [event for event in events if (event[1] >= today) == upcoming]
+    if not visible:
+        st.info("No upcoming sale dates have been confirmed for your markets." if upcoming else
+                "No past sales are listed for your markets.")
+        return
+
+    days = {}
+    for start, end, name, sale in (visible if upcoming else reversed(visible)):
+        deadline = sale.get("registration_deadline")
+        cutoff = date.fromisoformat(deadline) if deadline else None
+        closed = sale.get("registration_closed") or (cutoff and cutoff < today)
+        with st.container(border=True):
+            st.markdown(f"**{name}**")
+            dates = start.strftime("%b %d, %Y")
+            if end != start:
+                dates += end.strftime(" – %b %d, %Y")
+            st.write(f"Tax sale · {dates}")
+            if sale.get("start_time"):
+                st.caption(f"First day starts at {sale['start_time']}")
+            registration = cutoff.strftime("%b %d, %Y") if cutoff else "Exact deadline unconfirmed"
+            st.write(f"Last day to register · {registration}" + (" · Closed" if closed else ""))
+            st.markdown(f"[County sale notice]({sale['sale_notice']}) · [Registration notice]({sale['registration_notice']})")
+            st.caption(f"Dates checked {sale['verified']}")
+        for offset in range((end - start).days + 1):
+            days.setdefault(start + timedelta(days=offset), []).append(f"Sale · {name}")
+        if cutoff:
+            days.setdefault(cutoff, []).append(f"Register by · {name}")
+
+    months = sorted({day.replace(day=1) for day in days})
+    current = today.replace(day=1)
+    default_month = next((month for month in months if month >= current), months[-1])
+    month = st.selectbox("Calendar month", months, index=months.index(default_month),
+                         format_func=lambda day: day.strftime("%B %Y"), key=f"calendar_month_{upcoming}")
+    weeks = calendar.Calendar(firstweekday=6).monthdatescalendar(month.year, month.month)
+    grid = [[" · ".join([str(day.day), *days.get(day, [])]) if day.month == month.month else ""
+             for day in week] for week in weeks]
+    st.table(pd.DataFrame(grid, columns=["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]), hide_index=True)
+
+
 @st.fragment(run_every="1m")
 def market_workspace(manual_name, tax_df, loaded_label):
     st.caption("Checks the county on opening a session and every 24 hours after a successful check. Failed checks retry after 15 minutes while the app is open. Your selected list is saved in this browser.")
@@ -2589,7 +2640,11 @@ def main() -> None:
     with markets_tab:
         override = manual.name if manual else ("Historical 2024" if archive else None)
         loaded_label = override or active.get("name") or f"Spartanburg {active['year']} county list"
-        market_workspace(override, tax_df, loaded_label)
+        county_lists, calendar_tab = st.tabs(["County lists", "Tax sale calendar"])
+        with calendar_tab:
+            tax_sale_calendar([SPARTANBURG])
+        with county_lists:
+            market_workspace(override, tax_df, loaded_label)
     mobile = tax_df.get("Sale list", pd.Series("", index=tax_df.index)).eq("Mobile homes").fillna(False)
     with bid_tab:
         bid_properties, bid_alerts = st.tabs(["Saved properties", "Title alerts"])
