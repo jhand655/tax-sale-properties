@@ -1278,8 +1278,7 @@ class LienReview(MacroElement):
         }, "*");
         const open = event.popup.getElement().querySelector(".open-title-review");
         if (open) window.parent.postMessage({
-            isStreamlitMessage: true, type: "streamlit:setComponentValue",
-            dataType: "json", value: {selectedParcel: open.dataset.parcel}
+            type: "bidsift:select-parcel", selectedParcel: open.dataset.parcel
         }, "*");
         if (open) open.onclick = () => window.parent.postMessage({
             isStreamlitMessage: true, type: "streamlit:setComponentValue",
@@ -1708,8 +1707,84 @@ def render_recorder_search(parcel, owner, location):
     st.link_button("Verify recording with the county", ROD_SEARCH_URL, key=key + "_source")
 
 
+def navigate_tab(key, label):
+    # Change the container identity only for an explicit navigation action.
+    st.session_state[key] = label
+    revision = key + "_navigation"
+    st.session_state[revision] = st.session_state.get(revision, 0) + 1
+
+
+def local_tabs(labels, key, default):
+    return st.tabs(labels, default=st.session_state.get(key, default),
+                   key=f"{key}_{st.session_state.get(key + '_navigation', 0)}")
+
+
+parcel_signal = st.components.v2.component(
+    "parcel_signal", html="<span></span>",
+    js="""export default function({parentElement, data, setStateValue, setTriggerValue}) {
+      const el = parentElement.querySelector("span");
+      if (data.mode === "selection") {
+        function select(event) {
+          if (event.data?.type !== "bidsift:select-parcel") return;
+          const source = Array.from(document.querySelectorAll("iframe")).find(
+            frame => frame.contentWindow === event.source && frame.title.includes("st_folium"));
+          if (source && event.data.selectedParcel !== data.current)
+            setTriggerValue("parcel", event.data.selectedParcel);
+        }
+        window.addEventListener("message", select);
+        return () => window.removeEventListener("message", select);
+      }
+      el.style.cssText = "display:block;width:100%;height:1px";
+      const observer = new ResizeObserver(() => {
+        const visible = el.getBoundingClientRect().width > 0;
+        if (visible !== (el.dataset.visible === "true")) {
+          el.dataset.visible = String(visible);
+          setStateValue("visible", visible);
+        }
+      });
+      observer.observe(el);
+      return () => observer.disconnect();
+    }""",
+)
+
+
+@st.fragment
+def selection_banner(addresses, owners):
+    def select_parcel():
+        parcel = st.session_state["popup_selection"].get("parcel")
+        if parcel in addresses:
+            st.session_state.selected_property = parcel
+            st.session_state.pop("focus_on_map", None)
+            st.query_params.pop("lien_review", None)
+
+    selected = st.session_state.get("selected_property")
+    parcel_signal(key="popup_selection", data={"mode": "selection", "current": selected},
+                  on_parcel_change=select_parcel)
+    if selected in addresses:
+        st.write("Selected property", f"{addresses[selected] or 'Address unavailable'} · {owners[selected]} · {selected}")
+
+
+@st.fragment
+def research_pane(label, merged_geojson, sold_details, latest_sale, lien_reviews):
+    pane = parcel_signal(key="research_" + label, data={"mode": "visibility"},
+                         on_visible_change=lambda: None)
+    if not pane.visible and not (pane.visible is None and st.session_state.get("property_workspace") == label):
+        return
+    selected = st.session_state.get("selected_property")
+    if not selected:
+        st.info("Click a property on the map or find it by address above.")
+        return
+    feature = find_feature_by_tax_map(merged_geojson, selected)
+    if feature is None:
+        st.info("This property has no matched map polygon. Open My Markets to research its owner records.")
+    elif label == "Value & Comps":
+        render_comps(feature, sold_details.get(selected), latest_sale)
+    else:
+        render_lien_review_workspace(selected, merged_geojson, lien_reviews)
+
+
 def close_property_review():
-    st.session_state["property_workspace"] = "Map"
+    navigate_tab("property_workspace", "Map")
     st.query_params.pop("lien_review", None)
 
 
@@ -1721,7 +1796,9 @@ def render_lien_review_workspace(
     feature = find_feature_by_tax_map(merged_geojson, tax_map)
     if feature is None:
         st.error(f"Parcel {tax_map} was not found in the currently loaded sale list.")
-        st.button("Close Lien Review", on_click=close_property_review)
+        if st.button("Close Lien Review"):
+            close_property_review()
+            st.rerun()
         return reviews
 
     props = feature.get("properties") or {}
@@ -1754,7 +1831,9 @@ def render_lien_review_workspace(
     with top4:
         st.write("")
         st.write("")
-        st.button("Close Review", on_click=close_property_review)
+        if st.button("Close Review"):
+            close_property_review()
+            st.rerun()
 
     opening_bid = props.get("BidAmount")
     if opening_bid is None:
@@ -2040,12 +2119,13 @@ def shared_valuations():
     return SoldValuations()
 
 
-@st.fragment(run_every="5s")
+@st.fragment(run_every="1m")
 def valuation_status(parcels, displayed):
     service = shared_valuations()
     values, _, updated, error, busy = service.snapshot(parcels)
     if (len(values), updated) != displayed:
-        st.rerun()
+        if st.button("Apply updated closed-sale estimates"):
+            st.rerun()
     if updated:
         st.caption(f"Closed-sale data last loaded {updated:%b %d, %Y at %I:%M %p %Z}.")
     if busy:
@@ -2054,7 +2134,7 @@ def valuation_status(parcels, displayed):
         st.warning(f"Closed-sale update unavailable. Retrying in 15 minutes. {error}")
         if st.button("Retry closed-sale update"):
             service.snapshot(parcels, retry=True)
-            st.rerun()
+            st.caption("Closed-sale refresh requested.")
 
 
 def county_comps(props, center, radius, days):
@@ -2503,9 +2583,9 @@ def main() -> None:
         else:
             st.caption("No matching properties in this sale list.")
     selected = st.session_state.selected_property
-    if selected:
-        st.write("Selected property", f"{addresses[selected] or 'Address unavailable'} · {owners[selected]} · {selected}")
-    map_tab, bid_tab, history_tab, markets_tab = st.tabs(["Property map", "My bid list", "Tax history", "My Markets"], key="deal_page", on_change="rerun")
+    selection_banner(addresses, owners)
+    map_tab, bid_tab, history_tab, markets_tab = local_tabs(
+        ["Property map", "My bid list", "Tax history", "My Markets"], "deal_page", "Property map")
     with markets_tab:
         override = manual.name if manual else ("Historical 2024" if archive else None)
         loaded_label = override or active.get("name") or f"Spartanburg {active['year']} county list"
@@ -2585,7 +2665,7 @@ def show_ranked_candidates(properties, column_config):
             parcel = str(top.iloc[rows[0]]["Tax Map Number"])
             st.session_state.selected_property = parcel
             st.session_state.focus_on_map = parcel
-            st.session_state.property_workspace = "Map"
+            navigate_tab("property_workspace", "Map")
             st.query_params.pop("lien_review", None)
 
     st.dataframe(top[fields], hide_index=True, width="stretch", key="ranked_candidates",
@@ -2892,22 +2972,13 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
             )
 
     review_ids = sorted({str(f["properties"]["TaxMapNumber"]) for f in merged_geojson["features"]})
-    map_view, candidates_view, comps_view, title_view, export_view = st.tabs(
+    map_view, candidates_view, comps_view, title_view, export_view = local_tabs(
         ["Map", "Ranked Candidates", "Value & Comps", "Lien review", "Exports"],
-        key="property_workspace", on_change="rerun",
-        default="Lien review" if st.query_params.get("lien_review") else "Map",
-    )
-    selected = st.session_state.get("selected_property")
-    if comps_view.open or title_view.open:
-        with comps_view if comps_view.open else title_view:
-            if not selected:
-                st.info("Click a property on the map or find it by address above.")
-            elif selected not in review_ids:
-                st.info("This property has no matched map polygon. Open My Markets to research its owner records.")
-            elif comps_view.open:
-                render_comps(find_feature_by_tax_map(merged_geojson, selected), sold_details.get(selected), latest_sale)
-            else:
-                render_lien_review_workspace(selected, merged_geojson, lien_reviews)
+        "property_workspace", "Lien review" if st.query_params.get("lien_review") else "Map")
+    with comps_view:
+        research_pane("Value & Comps", merged_geojson, sold_details, latest_sale, lien_reviews)
+    with title_view:
+        research_pane("Lien review", merged_geojson, sold_details, latest_sale, lien_reviews)
 
     with map_view:
         if visible_count:
@@ -2922,12 +2993,12 @@ def render_property_map(tax_df, uploaded, refresh, filter_panel, count_slot, his
                     st.query_params.pop("lien_review", None)
                 if action.get("bidParcel") in review_ids:
                     st.session_state["bid_to_add"] = action["bidParcel"]
-                    st.session_state["deal_page"] = "My bid list"
+                    navigate_tab("deal_page", "My bid list")
                 if action.get("compParcel") in review_ids:
-                    st.session_state["property_workspace"] = "Value & Comps"
+                    navigate_tab("property_workspace", "Value & Comps")
                 selected = action.get("reviewParcel")
                 if selected in review_ids:
-                    st.session_state["property_workspace"] = "Lien review"
+                    navigate_tab("property_workspace", "Lien review")
 
             focus = st.session_state.get("focus_on_map")
             target = find_feature_by_tax_map(filtered_geojson, focus) if focus else None

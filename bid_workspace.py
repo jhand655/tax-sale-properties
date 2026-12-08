@@ -82,11 +82,11 @@ def saved_list(store, properties, selected, source, compare, includes_mobile, ev
     if pending in properties:
         store.add(pending, properties[pending])
         st.session_state.pop("bid_to_add", None)
-    if selected in properties:
-        if st.button("Add selected property to my bid list"):
+    if st.button("Add selected property to my bid list"):
+        if selected in properties:
             store.add(selected, properties[selected])
-    elif not selected:
-        st.caption("Choose a property on the map or find it by address above to add it.")
+        else:
+            st.info("Choose a property on the map or find it by address above to add it.")
     st.button("Refresh saved bids")
     rows = store.rows()
     comparison_key = ("bid_comparison_event", *store.scope)
